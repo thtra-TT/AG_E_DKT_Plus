@@ -8,10 +8,17 @@ from typing import Dict, Optional, Tuple
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 
-# Tên file CSV mặc định cho 2 bộ dữ liệu
-DATASET_RELPATHS: Dict[str, Path] = {
-    "assist09": Path("Dataset") / "2009_skill_builder_data_corrected(ASSIST_2009).csv",
-    "oli2011": Path("Dataset") / "OLI_2011F" / "AllData_transaction_2011F.csv",
+DATASET_ROOT = PROJECT_ROOT / "datasets"
+
+DATASET_RELPATHS = {
+    "assist09": (
+        DATASET_ROOT / "raw" / "assist09"
+        / "skill_builder_data_corrected.csv"
+    ),
+    "oli2011": (
+        DATASET_ROOT / "raw" / "oli2011"
+        / "AllData_transaction_2011F.csv"
+    ),
 }
 
 # 5 khối đặc trưng giàu của E-DKT (bỏ Autoencoder đóng băng vì không cải thiện AUC sau khi làm sạch)

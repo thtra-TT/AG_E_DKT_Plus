@@ -14,3 +14,7 @@ Dataset/
 .idea/
 .DS_Store
 Thumbs.db
+
+datasets/raw/
+datasets/processed/
+datasets/cache/
