@@ -1,15 +1,17 @@
 # data/preprocessing.py
+# Chuẩn hóa thời gian (fit riêng trên tập train của từng fold -> 0% rò rỉ dữ liệu),
+# tạo 2 khối đặc trưng chéo của E-DKT (skill_correct, time_correct) và chuyển thành chuỗi học sinh.
+
 from typing import Dict, List, Optional, Sequence, Tuple
+
 import numpy as np
 import pandas as pd
+
 from config import Config
 
-# ---------------------------------------------------------------------------
-# 2. CHUẨN HÓA THỜI GIAN TRONG TỪNG TRAIN FOLD & TẠO ĐẶC TRƯNG CHÉO
-# ---------------------------------------------------------------------------
 
 class TimePreprocessor:
-    """Chuẩn hóa z-score thời gian theo từng skill_id (chỉ fit trên train fold) và rời rạc thành 4 mức."""
+    """Chuẩn hóa z-score thời gian theo từng skill_id (chỉ fit trên train fold) và chia 4 mức."""
 
     def __init__(self, boundaries: Tuple[float, float, float] = (-0.8, -0.6, 0.0)):
         self.boundaries = boundaries
@@ -30,39 +32,40 @@ class TimePreprocessor:
         self._fitted = True
         return self
 
-    def transform(self, df: pd.DataFrame, discretize_attempt: bool = True) -> pd.DataFrame:
+    def transform(self, df: pd.DataFrame) -> pd.DataFrame:
         if not self._fitted:
-            raise RuntimeError("Cần gọi fit(train_df) trước khi transform.")
+            raise RuntimeError("Cần gọi fit(train_df) trước khi gọi transform().")
         out = df.copy()
         means = out["skill_id"].map(self.mean_map).fillna(self.global_mean).to_numpy(dtype=np.float64)
         stds = out["skill_id"].map(self.std_map).fillna(self.global_std).to_numpy(dtype=np.float64)
         times = out["time"].to_numpy(dtype=np.float64)
+
         z = np.zeros_like(times, dtype=np.float64)
         valid = stds > 0.0
         z[valid] = (times[valid] - means[valid]) / stds[valid]
 
-        # <=b0 -> 0, (b0,b1] -> 1, (b1,b2] -> 2, >b2 -> 3
+        # Chia 4 mức thời gian: <=b0 -> 0, (b0,b1] -> 1, (b1,b2] -> 2, >b2 -> 3
         out["time_level"] = np.searchsorted(self.boundaries, z, side="left").astype(np.int64)
-        if discretize_attempt:
-            att = out["attempt_count"].to_numpy()
+
+        # Chỉ tự rời rạc attempt_count nếu loader chưa tạo sẵn cột attempt_level
+        if "attempt_level" not in out.columns and "attempt_count" in out.columns:
+            att = pd.to_numeric(out["attempt_count"], errors="coerce").fillna(0).to_numpy()
             out["attempt_level"] = np.where(att == 0, 0, np.where(att == 1, 1, 2)).astype(np.int64)
         return out
 
-    def fit_transform(self, train_df: pd.DataFrame, discretize_attempt: bool = True) -> pd.DataFrame:
-        return self.fit(train_df).transform(train_df, discretize_attempt=discretize_attempt)
+    def fit_transform(self, train_df: pd.DataFrame) -> pd.DataFrame:
+        return self.fit(train_df).transform(train_df)
 
 
 def add_cross_features(
     df: pd.DataFrame,
     skill_num: int,
+    feature_blocks: Sequence[str],
     time_num: int = 4,
     extra_blocks: Optional[Dict[str, int]] = None,
 ) -> Tuple[pd.DataFrame, Dict[str, int]]:
-    """Tạo 2 khối chéo của E-DKT: skill_correct và time_correct, trả về (df, block_dims)."""
+    """Tạo 2 khối chéo E-DKT (skill_correct, time_correct) và tự động tính kích thước mọi khối."""
     out = df.copy()
-    action_num = max(1, int(out["first_action"].max()) + 1)
-    attempt_num = max(1, int(out["attempt_level"].max()) + 1)
-
     skill = out["skill_id"].to_numpy(dtype=np.int64)
     correct = out["correct"].to_numpy(dtype=np.int64)
     time_lvl = out["time_level"].to_numpy(dtype=np.int64)
@@ -74,11 +77,16 @@ def add_cross_features(
         "skill_id": skill_num,
         "correct": 2,
         "time_level": time_num,
-        "first_action": action_num,
-        "attempt_level": attempt_num,
         "skill_correct": skill_num * 2,
         "time_correct": time_num * 2,
     }
+
+    # Tự nhận kích thước cho mọi khối phân loại có trong dữ liệu (first_action, attempt_level, part, confidence...)
+    for blk in feature_blocks:
+        if blk not in block_dims and blk in out.columns:
+            col_max = int(pd.to_numeric(out[blk], errors="coerce").fillna(0).max())
+            block_dims[blk] = max(2, col_max + 1)
+
     if extra_blocks:
         block_dims.update(extra_blocks)
     return out, block_dims
@@ -90,7 +98,7 @@ def build_student_records(
     min_user_records: int = 3,
     max_seq_len: Optional[int] = None,
 ) -> List[Dict[str, object]]:
-    """Dịch chuỗi từng học sinh 1 bước để tạo cặp (đầu vào bước t, nhãn bước t+1)."""
+    """Dịch chuỗi mỗi học sinh 1 bước để tạo cặp (đầu vào bước t -> nhãn cần đoán bước t+1)."""
     records: List[Dict[str, object]] = []
     for user_id, group in df.groupby("user_id", sort=False):
         n = len(group)
@@ -122,7 +130,7 @@ def prepare_fold_data(
     cfg: Config,
     skill_num: int,
 ):
-    """Chuẩn bị (train_recs, val_recs, test_recs, block_dims) cho 1 fold mà không rò rỉ dữ liệu."""
+    """Chuẩn bị (train_recs, val_recs, test_recs, block_dims) cho 1 fold (đảm bảo 0% rò rỉ dữ liệu)."""
     train_df = raw_df[raw_df["user_id"].isin(train_users)].copy()
     test_df = raw_df[raw_df["user_id"].isin(test_users)].copy()
     val_df = (
@@ -131,20 +139,30 @@ def prepare_fold_data(
         else None
     )
 
-    # Fit TimePreprocessor strictly trên train_df
+    # Fit TimePreprocessor chỉ trên train_df rồi mới áp sang val/test
     tp = TimePreprocessor(boundaries=cfg.time_boundaries)
-    discretize_att = cfg.dataset == "assist09"
-    train_df = tp.fit_transform(train_df, discretize_attempt=discretize_att)
-    test_df = tp.transform(test_df, discretize_attempt=discretize_att)
+    train_df = tp.fit_transform(train_df)
+    test_df = tp.transform(test_df)
     if val_df is not None:
-        val_df = tp.transform(val_df, discretize_attempt=discretize_att)
+        val_df = tp.transform(val_df)
 
-    train_df, block_dims = add_cross_features(train_df, skill_num=skill_num, extra_blocks=cfg.extra_blocks)
-    test_df, _ = add_cross_features(test_df, skill_num=skill_num, extra_blocks=cfg.extra_blocks)
+    train_df, block_dims = add_cross_features(
+        train_df, skill_num=skill_num, feature_blocks=cfg.feature_blocks, extra_blocks=cfg.extra_blocks
+    )
+    # Bảo đảm kích thước các cột phân loại phủ hết giá trị ở val/test (không copy lại toàn bộ raw_df)
+    for blk in cfg.feature_blocks:
+        if blk not in ("skill_id", "correct", "time_level", "skill_correct", "time_correct") and blk in raw_df.columns:
+            col_max = int(pd.to_numeric(raw_df[blk], errors="coerce").fillna(0).max())
+            block_dims[blk] = max(block_dims.get(blk, 2), col_max + 1)
+
+    test_df, _ = add_cross_features(
+        test_df, skill_num=skill_num, feature_blocks=cfg.feature_blocks, extra_blocks=cfg.extra_blocks
+    )
     if val_df is not None:
-        val_df, _ = add_cross_features(val_df, skill_num=skill_num, extra_blocks=cfg.extra_blocks)
+        val_df, _ = add_cross_features(
+            val_df, skill_num=skill_num, feature_blocks=cfg.feature_blocks, extra_blocks=cfg.extra_blocks
+        )
 
-    # Chỉ đưa các khối cơ sở có sẵn trong DataFrame (các cột bẫy sẽ gắn riêng ở traps.py)
     base_blocks = [b for b in cfg.feature_blocks if b in train_df.columns]
     train_recs = build_student_records(train_df, base_blocks, cfg.min_user_records, cfg.max_seq_len)
     test_recs = build_student_records(test_df, base_blocks, cfg.min_user_records, cfg.max_seq_len)

@@ -1,20 +1,26 @@
 # Python
 __pycache__/
 *.pyc
+*.pyo
 
 # Môi trường ảo
 .venv/
 venv/
 
-# Dữ liệu (file CSV lớn)
+# Dữ liệu lớn (giữ lại khung thư mục qua .gitkeep, không đẩy CSV nặng lên Git)
 Dataset/
+datasets/raw/*
+!datasets/raw/.gitkeep
+datasets/processed/*
+!datasets/processed/.gitkeep
+datasets/cache/*
+!datasets/cache/.gitkeep
+
+# Kết quả chạy thực nghiệm (có thể tự bỏ chặn nếu nhóm muốn đẩy kết quả lên Git)
+results/
 
 # IDE và hệ điều hành
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
-
-datasets/raw/
-datasets/processed/
-datasets/cache/
